@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skærmdeling</title>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh;
+    font: 16px/1.5 -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: #15161a; color: #e9e9ec;
+    display: flex; flex-direction: column; align-items: center;
+  }
+  header { padding: 28px 20px 8px; text-align: center; }
+  h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.01em; }
+  .sub { color: #9a9aa5; font-size: 14px; margin-top: 4px; }
+  main { width: 100%; max-width: 900px; padding: 16px 20px 40px; }
+  .card {
+    background: #1e2026; border: 1px solid #2d3038;
+    border-radius: 12px; padding: 20px; margin-bottom: 16px;
+  }
+  button {
+    font: inherit; font-weight: 500; cursor: pointer;
+    border: 0; border-radius: 8px; padding: 11px 20px;
+    background: #4f7cf7; color: #fff;
+  }
+  button:hover { background: #4068da; }
+  button:disabled { background: #353842; color: #80838d; cursor: default; }
+  button.ghost { background: #2d3038; color: #e9e9ec; }
+  button.ghost:hover { background: #383c46; }
+  button.stop { background: #c4443f; }
+  button.stop:hover { background: #a93a36; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .linkbox { display: flex; gap: 8px; margin-top: 16px; }
+  .linkbox input {
+    flex: 1; min-width: 0; font: inherit; font-size: 14px;
+    padding: 10px 12px; border-radius: 8px;
+    border: 1px solid #2d3038; background: #15161a; color: #e9e9ec;
+  }
+  .status {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 14px; color: #9a9aa5; margin-top: 14px;
+  }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #6b6f7a; flex: none; }
+  .dot.live { background: #3fb950; box-shadow: 0 0 0 3px rgba(63,185,80,.18); }
+  .dot.wait { background: #d2a03c; }
+  .dot.err  { background: #c4443f; }
+  video {
+    width: 100%; border-radius: 10px; background: #000;
+    display: block; aspect-ratio: 16/9; object-fit: contain;
+  }
+  .hint { font-size: 13px; color: #80838d; margin-top: 12px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1 id="title">Skærmdeling</h1>
+  <div class="sub" id="subtitle">Del din skærm direkte via et link</div>
+</header>
+
+<main>
+
+  <!-- ---------- VÆRT ---------- -->
+  <section id="hostView" class="hidden">
+    <div class="card">
+      <div class="row">
+        <button id="startBtn">Start deling</button>
+        <button id="stopBtn" class="stop hidden">Stop deling</button>
+      </div>
+
+      <div id="linkWrap" class="linkbox hidden">
+        <input id="linkField" readonly>
+        <button id="copyBtn" class="ghost">Kopiér</button>
+      </div>
+
+      <div class="status">
+        <span class="dot" id="hostDot"></span>
+        <span id="hostStatus">Klar. Tryk "Start deling".</span>
+      </div>
+
+      <div class="hint">
+        Delingen kører kun så længe denne fane er åben. Lukker du fanen eller trykker
+        stop, forsvinder billedet med det samme hos modtageren.
+      </div>
+    </div>
+
+    <div class="card hidden" id="previewCard">
+      <video id="preview" autoplay muted playsinline></video>
+      <div class="hint">Dit eget eksempelbillede (lyd slået fra her).</div>
+    </div>
+  </section>
+
+  <!-- ---------- SEER ---------- -->
+  <section id="viewerView" class="hidden">
+    <div class="card">
+      <video id="remote" autoplay playsinline></video>
+      <div class="status">
+        <span class="dot wait" id="viewerDot"></span>
+        <span id="viewerStatus">Forbinder...</span>
+      </div>
+      <div class="row" style="margin-top:14px">
+        <button id="fsBtn" class="ghost">Fuld skærm</button>
+        <button id="unmuteBtn" class="ghost hidden">Slå lyd til</button>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  // --- ICE-servere -------------------------------------------------------
+  // STUN rækker i de fleste tilfælde. Sidder en af jer bag et stramt
+  // firewall/NAT (fx visse firmanetværk), kræver det en TURN-server.
+  // Indsæt den i så fald her:
+  //   { urls: "turn:din-turn-server:3478", username: "...", credential: "..." }
+  var ICE = {
+    iceServers: [
+      { urls: "stun:stun.l.google.com:19302" },
+      { urls: "stun:global.stun.twilio.com:3478" }
+    ]
+  };
+
+  function $(id) { return document.getElementById(id); }
+  function setDot(el, cls) { el.className = "dot" + (cls ? " " + cls : ""); }
+
+  function randomId() {
+    var chars = "abcdefghijkmnpqrstuvwxyz23456789", out = "";
+    var buf = new Uint8Array(10);
+    crypto.getRandomValues(buf);
+    for (var i = 0; i < buf.length; i++) { out += chars[buf[i] % chars.length]; }
+    return out;
+  }
+
+  var params = new URLSearchParams(location.search);
+  var watchId = params.get("v");
+
+  // =======================================================================
+  //  SEER-TILSTAND
+  // =======================================================================
+  if (watchId) {
+    $("viewerView").classList.remove("hidden");
+    $("title").textContent = "Live skærm";
+    $("subtitle").textContent = "Du ser en delt skærm";
+
+    var vStatus = $("viewerStatus"), vDot = $("viewerDot"), remote = $("remote");
+
+    var vSay = function (text, cls) { vStatus.textContent = text; setDot(vDot, cls); };
+
+    var viewer = new Peer(null, { config: ICE });
+
+    viewer.on("open", function () {
+      vSay("Forbinder til afsenderen...", "wait");
+      var conn = viewer.connect(watchId, { reliable: true });
+
+      conn.on("open", function () { vSay("Venter på billedet...", "wait"); });
+      conn.on("close", function () {
+        vSay("Delingen er afsluttet.", "");
+        remote.srcObject = null;
+      });
+    });
+
+    viewer.on("call", function (call) {
+      call.answer();                      // seeren sender ikke selv noget
+      call.on("stream", function (stream) {
+        remote.srcObject = stream;
+        remote.muted = true;              // ellers blokerer browseren autoplay
+        remote.play().catch(function () {});
+        vSay("Live", "live");
+        if (stream.getAudioTracks().length) { $("unmuteBtn").classList.remove("hidden"); }
+      });
+      call.on("close", function () { vSay("Delingen er afsluttet.", ""); });
+    });
+
+    viewer.on("error", function (err) {
+      if (err.type === "peer-unavailable") {
+        vSay("Afsenderen deler ikke lige nu. Prøv igen om lidt.", "err");
+      } else {
+        vSay("Forbindelsesfejl: " + err.type, "err");
+      }
+    });
+
+    $("unmuteBtn").onclick = function () {
+      remote.muted = false;
+      remote.play().catch(function () {});
+      this.classList.add("hidden");
+    };
+
+    $("fsBtn").onclick = function () {
+      if (remote.requestFullscreen) { remote.requestFullscreen(); }
+      else if (remote.webkitRequestFullscreen) { remote.webkitRequestFullscreen(); }
+    };
+
+    return;
+  }
+
+  // =======================================================================
+  //  VÆRT-TILSTAND
+  // =======================================================================
+  $("hostView").classList.remove("hidden");
+
+  var hStatus = $("hostStatus"), hDot = $("hostDot");
+  var stream = null, peer = null;
+  var viewers = Object.create(null);   // peerId -> { conn, call }
+
+  function hSay(text, cls) { hStatus.textContent = text; setDot(hDot, cls); }
+
+  function updateCount() {
+    if (!stream) { return; }
+    var n = Object.keys(viewers).length;
+    hSay(n === 0
+      ? "Live - venter på at nogen åbner linket."
+      : "Live - " + n + (n === 1 ? " seer" : " seere") + " forbundet.", "live");
+  }
+
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+    hSay("Din browser understøtter ikke skærmdeling. Brug Chrome, Edge eller Firefox.", "err");
+    $("startBtn").disabled = true;
+  } else if (location.protocol !== "https:" &&
+             location.hostname !== "localhost" && location.hostname !== "127.0.0.1") {
+    hSay("Siden skal køre på https (eller localhost), før browseren tillader skærmdeling.", "err");
+    $("startBtn").disabled = true;
+  }
+
+  $("startBtn").onclick = async function () {
+    this.disabled = true;
+    hSay("Vælg hvad du vil dele...", "wait");
+
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 15, max: 30 } },
+        audio: true              // kun fane-/systemlyd, og kun i Chrome/Edge
+      });
+    } catch (err) {
+      hSay("Deling blev ikke startet (" + (err.name || "afbrudt") + ").", "");
+      this.disabled = false;
+      return;
+    }
+
+    $("preview").srcObject = stream;
+    $("previewCard").classList.remove("hidden");
+    $("stopBtn").classList.remove("hidden");
+    this.classList.add("hidden");
+
+    // Browserens egen "Stop deling"-knap nederst på skærmen
+    stream.getVideoTracks()[0].addEventListener("ended", stopSharing);
+
+    peer = new Peer(randomId(), { config: ICE });
+
+    peer.on("open", function (realId) {
+      $("linkField").value =
+        location.origin + location.pathname + "?v=" + encodeURIComponent(realId);
+      $("linkWrap").classList.remove("hidden");
+      hSay("Live - send linket til den du vil dele med.", "live");
+    });
+
+    peer.on("connection", function (conn) {
+      conn.on("open", function () {
+        var call = peer.call(conn.peer, stream);
+        viewers[conn.peer] = { conn: conn, call: call };
+        updateCount();
+      });
+      conn.on("close", function () { delete viewers[conn.peer]; updateCount(); });
+      conn.on("error", function () { delete viewers[conn.peer]; updateCount(); });
+    });
+
+    peer.on("error", function (err) { hSay("Fejl: " + err.type, "err"); });
+  };
+
+  function stopSharing() {
+    if (stream) {
+      stream.getTracks().forEach(function (t) { t.stop(); });
+      stream = null;
+    }
+    Object.keys(viewers).forEach(function (k) {
+      try { if (viewers[k].call) { viewers[k].call.close(); } } catch (e) {}
+      try { if (viewers[k].conn) { viewers[k].conn.close(); } } catch (e) {}
+      delete viewers[k];
+    });
+    if (peer) { peer.destroy(); peer = null; }
+
+    $("previewCard").classList.add("hidden");
+    $("linkWrap").classList.add("hidden");
+    $("stopBtn").classList.add("hidden");
+    $("startBtn").classList.remove("hidden");
+    $("startBtn").disabled = false;
+    hSay("Delingen er stoppet. Linket virker ikke længere.", "");
+  }
+
+  $("stopBtn").onclick = stopSharing;
+
+  $("copyBtn").onclick = async function () {
+    var field = $("linkField"), btn = this, old = btn.textContent;
+    try {
+      await navigator.clipboard.writeText(field.value);
+    } catch (e) {
+      field.select();
+      document.execCommand("copy");
+    }
+    btn.textContent = "Kopieret";
+    setTimeout(function () { btn.textContent = old; }, 1500);
+  };
+
+  window.addEventListener("beforeunload", function () {
+    if (stream) { stopSharing(); }
+  });
+})();
+</script>
+</body>
+</html>
