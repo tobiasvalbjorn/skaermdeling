@@ -111,6 +111,11 @@
         Delingen kører kun så længe denne fane er åben. Lukker du fanen eller trykker
         stop, forsvinder billedet med det samme hos modtageren.
       </div>
+
+      <div class="row" style="margin-top:14px">
+        <button id="netBtn" class="ghost tiny">Tjek mit netværk</button>
+        <span class="hint" style="margin:0" id="netResult">Virker det kun på din egen maskine? Tryk her.</span>
+      </div>
     </div>
 
     <div class="card hidden" id="previewCard">
@@ -156,6 +161,7 @@
     ]
   };
 
+  var CONNECT_TIMEOUT_MS = 12000;      // hvor længe en forbindelse må hænge
   var RETRY_MS = 3000;                 // seerens genforsøg
   var REG_RETRY_MS = 2500;             // værtens genforsøg på at tage id'et
   var REG_MAX_TRIES = 8;
@@ -212,16 +218,39 @@
       try { conn = viewer.connect(watchId, { reliable: true }); }
       catch (e) { scheduleRetry(); return; }
 
-      conn.on("open", function () {
+      var thisConn = conn;
+
+      // Uden timeout haenger en mislykket forbindelse i al evighed: hverken
+      // "open" eller en fejl kommer nogensinde. Det sker naar vaerten ER
+      // fundet hos signaleringstjenesten, men der ikke kan laegges en
+      // direkte forbindelse - typisk symmetrisk NAT eller firewall.
+      var timer = setTimeout(function () {
+        if (linked) { return; }
+        try { thisConn.close(); } catch (e) {}
+        vSay("Fandt afsenderen, men forbindelsen kan ikke komme igennem. " +
+             "Jeres netværk tillader ikke en direkte forbindelse - det kræver " +
+             "en TURN-server. Prøver igen...", "err");
+        scheduleRetry();
+      }, CONNECT_TIMEOUT_MS);
+
+      function stopTimer() { if (timer) { clearTimeout(timer); timer = null; } }
+
+      thisConn.on("open", function () {
+        stopTimer();
         linked = true;
         if (!playing) { vSay("Forbundet. Venter på at delingen starter...", "wait"); }
       });
-      conn.on("close", function () {
+      thisConn.on("close", function () {
+        stopTimer();
         linked = false;
         dropVideo("Afsenderen lukkede. Prøver igen...");
         scheduleRetry();
       });
-      conn.on("error", function () { linked = false; scheduleRetry(); });
+      thisConn.on("error", function () {
+        stopTimer();
+        linked = false;
+        scheduleRetry();
+      });
     }
 
     viewer = new Peer(null, { config: ICE });
@@ -506,6 +535,53 @@
     regTries = 0;
     showLink();
     register();
+  };
+
+  // --- Netværkstjek ----------------------------------------------------
+  // Spoerger to forskellige STUN-servere om vores offentlige adresse. Giver
+  // de forskellig PORT, er NAT'en symmetrisk, og en direkte forbindelse er
+  // umulig uanset hvad - saa skal der en TURN-server til.
+  $("netBtn").onclick = async function () {
+    var btn = this, out = $("netResult");
+    btn.disabled = true;
+    out.textContent = "Tjekker...";
+
+    function srflxFra(url) {
+      return new Promise(function (resolve) {
+        var pc, fundet = [];
+        try { pc = new RTCPeerConnection({ iceServers: [{ urls: url }] }); }
+        catch (e) { resolve([]); return; }
+        try { pc.createDataChannel("t"); } catch (e) {}
+        pc.onicecandidate = function (e) {
+          if (e.candidate && / typ srflx /.test(e.candidate.candidate)) {
+            fundet.push(e.candidate.candidate.split(" ")[5]);   // porten
+          }
+        };
+        pc.createOffer().then(function (o) { return pc.setLocalDescription(o); })
+          .catch(function () {});
+        setTimeout(function () { try { pc.close(); } catch (e) {} resolve(fundet); }, 6000);
+      });
+    }
+
+    var a = await srflxFra("stun:stun.l.google.com:19302");
+    var b = await srflxFra("stun:global.stun.twilio.com:3478");
+    btn.disabled = false;
+
+    if (!a.length && !b.length) {
+      out.textContent = "Ingen af STUN-serverne svarede. Enten er du offline, " +
+                        "eller også blokerer netværket dem helt.";
+    } else if (!a.length || !b.length) {
+      out.textContent = "Kun den ene STUN-server svarede - kan ikke afgøre " +
+                        "det med sikkerhed. Prøv igen.";
+    } else if (a[0] === b[0]) {
+      out.textContent = "Netværket ser fint ud. Direkte forbindelse burde " +
+                        "kunne lade sig gøre.";
+    } else {
+      out.textContent = "Symmetrisk NAT: netværket giver dig forskellig port " +
+                        "mod forskellige modtagere. Direkte forbindelse er " +
+                        "umulig herfra - det kræver en TURN-server. Det er " +
+                        "derfor det kun virker på din egen maskine.";
+    }
   };
 
   $("copyBtn").onclick = async function () {

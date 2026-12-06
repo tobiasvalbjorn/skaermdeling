@@ -68,11 +68,40 @@ kunne gættes.
 - **Signalering** (kun kontaktoplysninger, ikke billedet) går via PeerJS'
   gratis offentlige broker, `0.peerjs.com`. Skal det holdes helt internt,
   kan man køre `peerjs-server` selv og pege `new Peer(..., {host, port, path})` derhen.
-- **Stramme netværk.** Uden en TURN-server fejler forbindelsen for et mindretal af
-  netværkskombinationer (typisk firma-VPN og symmetrisk NAT). Der er et markeret
-  sted øverst i scriptet til at indsætte TURN-oplysninger.
+- **Netværket afgør om det virker overhovedet.** Se afsnittet nedenfor.
 - **Delingen er ikke krypteret ud over WebRTC's egen DTLS-SRTP.** Den er altså
   krypteret undervejs, men der er ingen autentificering af hvem der ser med.
+
+## Netværk: hvornår virker det, og hvornår gør det ikke
+
+Billedet går direkte mellem de to maskiner. Det kræver, at de kan nå hinanden —
+og det kan de ikke altid.
+
+Tryk **Tjek mit netværk** på afsender-siden. Den spørger to forskellige
+STUN-servere om din offentlige adresse:
+
+- **Samme port fra begge** → almindelig NAT. Direkte forbindelse virker.
+- **Forskellig port fra hver** → *symmetrisk NAT*. Direkte forbindelse er
+  umulig, uanset hvor siden er hostet. Det kræver en TURN-server, som relayer
+  billedet. Uden den virker det kun på din egen maskine.
+
+Symptomet på symmetrisk NAT uden TURN: modtageren står på "Leder efter
+afsenderen" eller får beskeden om at forbindelsen ikke kan komme igennem,
+mens det virker fint, hvis du åbner linket på den maskine der deler.
+
+### Hvis der skal TURN til
+
+Der er et markeret sted øverst i `index.html` til `iceServers`. En TURN-server
+kræver enten et abonnement hos en udbyder eller en selvhostet `coturn`.
+
+Vær opmærksom på, at med TURN løber billedet gennem udbyderens servere i
+stedet for direkte. Mediet er krypteret undervejs (DTLS-SRTP), men det er
+stadig et tredjepartsled. **I DR-sammenhæng er det et værktøjsvalg, der bør
+forbi Koncernindkøb, og en databehandling, der bør forbi Jura — før det
+bruges til andet end test.**
+
+Den gratis "Open Relay"-TURN, som mange guides peger på, var ved sidste
+afprøvning ikke til at nå på nogen port. Regn ikke med den.
 
 ## Afhængigheder
 
