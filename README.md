@@ -38,6 +38,14 @@ Flere kan åbne det samme link samtidig.
 
 ## Det du skal vide
 
+- **Åbn den i en rigtig browser.** Chrome, Edge eller Firefox — ikke i en
+  indlejret browser-rude (forhåndsvisning i en app, webview, elektron-vindue).
+  Indlejrede ruder kan ikke vise skærmvælgeren, og kaldet afvises med
+  `NotAllowedError`, præcis samme fejl som når man selv trykker Annullér.
+- **Flere skærme** håndteres af browserens egen vælger: fanen *Hele skærmen*
+  viser hver skærm som sit eget miniaturebillede. Undervejs kan du skifte med
+  "Del i stedet"-knappen i sharing-bjælken. Under eksempelbilledet står der
+  hvilken flade og opløsning der faktisk deles.
 - **Linket er hemmeligheden.** Alle med linket kan se din skærm, mens du deler.
   Id'et er tilfældigt og nyt hver gang du starter, så gamle links dør af sig selv —
   men der er ingen adgangskode. Del kun med dem du mener.
