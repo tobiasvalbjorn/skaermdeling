@@ -91,7 +91,7 @@
 
     <div class="card hidden" id="previewCard">
       <video id="preview" autoplay muted playsinline></video>
-      <div class="hint">Dit eget eksempelbillede (lyd slået fra her).</div>
+      <div class="hint" id="surfaceInfo">Dit eget eksempelbillede (lyd slået fra her).</div>
     </div>
   </section>
 
@@ -236,10 +236,26 @@
     try {
       stream = await navigator.mediaDevices.getDisplayMedia({
         video: { frameRate: { ideal: 15, max: 30 } },
-        audio: true              // kun fane-/systemlyd, og kun i Chrome/Edge
+        audio: true,                     // kun fane-/systemlyd, og kun i Chrome/Edge
+        monitorTypeSurfaces: "include",  // vis alle skærme i vælgeren
+        surfaceSwitching: "include",     // tillad skift af skærm undervejs
+        selfBrowserSurface: "exclude"    // undgå uendelig spejling af denne fane
       });
     } catch (err) {
-      hSay("Deling blev ikke startet (" + (err.name || "afbrudt") + ").", "");
+      var name = err && err.name;
+      if (name === "NotAllowedError") {
+        // Dækker både "brugeren trykkede Annullér" og "browseren viste aldrig
+        // vælgeren". Det sidste sker typisk i indlejrede browser-ruder.
+        hSay("Ingen skærm blev valgt. Trykkede du Annullér - eller kom vælgeren " +
+             "slet ikke frem? Kom den ikke, så åbn siden i Chrome eller Edge " +
+             "i stedet for i en indlejret browser-rude.", "err");
+      } else if (name === "NotFoundError") {
+        hSay("Browseren fandt ingen skærm at dele.", "err");
+      } else if (name === "NotReadableError") {
+        hSay("Skærmen kunne ikke læses - et andet program holder den muligvis optaget.", "err");
+      } else {
+        hSay("Deling blev ikke startet (" + (name || "afbrudt") + ").", "err");
+      }
       this.disabled = false;
       return;
     }
@@ -250,7 +266,25 @@
     this.classList.add("hidden");
 
     // Browserens egen "Stop deling"-knap nederst på skærmen
-    stream.getVideoTracks()[0].addEventListener("ended", stopSharing);
+    var vTrack = stream.getVideoTracks()[0];
+    vTrack.addEventListener("ended", stopSharing);
+
+    // Fortæl hvad der faktisk deles, så man kan se om man ramte rette skærm
+    function describeSurface() {
+      var s = {};
+      try { s = vTrack.getSettings ? vTrack.getSettings() : {}; } catch (e) {}
+      var kind = { monitor: "en hel skærm", window: "et vindue", browser: "en browserfane" };
+      var what = kind[s.displaySurface] || "din skærm";
+      var size = (s.width && s.height) ? " - " + s.width + "x" + s.height : "";
+      $("surfaceInfo").textContent =
+        "Deler " + what + size + ". Vil du skifte til en anden skærm, " +
+        "så brug browserens egen „Del i stedet“-knap, eller stop og start igen.";
+    }
+    describeSurface();
+    // Chrome kan skifte kilde undervejs uden at starte forfra
+    if (typeof vTrack.addEventListener === "function") {
+      vTrack.addEventListener("configurationchange", describeSurface);
+    }
 
     peer = new Peer(randomId(), { config: ICE });
 
