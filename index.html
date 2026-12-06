@@ -51,6 +51,7 @@
   }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: #6b6f7a; flex: none; }
   .dot.live { background: #3fb950; box-shadow: 0 0 0 3px rgba(63,185,80,.18); }
+  .dot.ok   { background: #3fb950; }
   .dot.wait { background: #d2a03c; }
   .dot.err  { background: #c4443f; }
   video {
@@ -79,10 +80,15 @@
         <input id="linkField" readonly>
         <button id="copyBtn" class="ghost">Kopiér</button>
       </div>
+
+      <div class="status">
+        <span class="dot wait" id="linkDot"></span>
+        <span id="linkStatus">Aktiverer linket...</span>
+      </div>
+
       <div class="hint">
-        Send dette link én gang. Det er det samme hver gang, så modtageren kan
-        gemme det og lade fanen stå åben — den finder selv billedet, når du
-        starter en deling.
+        Send linket én gang. Det er det samme hver gang, så modtageren kan gemme
+        det og lade fanen stå åben — den finder selv billedet, når du starter.
       </div>
       <div class="row" style="margin-top:12px">
         <button id="rotateBtn" class="ghost tiny">Lav nyt link</button>
@@ -98,7 +104,7 @@
 
       <div class="status">
         <span class="dot" id="hostDot"></span>
-        <span id="hostStatus">Ikke i gang. Tryk "Start deling".</span>
+        <span id="hostStatus">Ikke i gang.</span>
       </div>
 
       <div class="hint">
@@ -150,7 +156,9 @@
     ]
   };
 
-  var RETRY_MS = 3000;               // hvor ofte seeren prøver igen
+  var RETRY_MS = 3000;                 // seerens genforsøg
+  var REG_RETRY_MS = 2500;             // værtens genforsøg på at tage id'et
+  var REG_MAX_TRIES = 8;
   var STORE_KEY = "skaermdeling-rum-id";
 
   function $(id) { return document.getElementById(id); }
@@ -177,48 +185,56 @@
     $("subtitle").textContent = "Du ser en delt skærm";
 
     var vDot = $("viewerDot"), vStatus = $("viewerStatus"), remote = $("remote");
-    var viewer = null, retryTimer = null, connected = false;
+    var viewer = null, conn = null, retryTimer = null;
+    var linked = false;       // dataforbindelse til værten er åben
+    var playing = false;      // billedet ruller
 
     function vSay(text, cls) { vStatus.textContent = text; setDot(vDot, cls); }
 
     function scheduleRetry() {
-      if (connected || retryTimer) { return; }
-      retryTimer = setTimeout(function () {
-        retryTimer = null;
-        attach();
-      }, RETRY_MS);
+      if (linked || retryTimer) { return; }
+      retryTimer = setTimeout(function () { retryTimer = null; attach(); }, RETRY_MS);
     }
 
-    // Åbner en dataforbindelse til værten. Findes værten ikke endnu,
-    // fejler den med "peer-unavailable", og vi prøver bare igen.
+    function dropVideo(msg) {
+      playing = false;
+      remote.srcObject = null;
+      $("unmuteBtn").classList.add("hidden");
+      vSay(msg, "wait");
+    }
+
+    // Åbner dataforbindelsen til værten. Er værten der ikke endnu, fejler
+    // det med "peer-unavailable", og vi prøver igen om lidt.
     function attach() {
-      if (connected || !viewer || viewer.destroyed) { return; }
-      var conn;
+      if (linked || !viewer || viewer.destroyed || viewer.disconnected) {
+        scheduleRetry(); return;
+      }
       try { conn = viewer.connect(watchId, { reliable: true }); }
       catch (e) { scheduleRetry(); return; }
 
-      conn.on("open", function () { vSay("Fundet. Venter på billedet...", "wait"); });
+      conn.on("open", function () {
+        linked = true;
+        if (!playing) { vSay("Forbundet. Venter på at delingen starter...", "wait"); }
+      });
       conn.on("close", function () {
-        connected = false;
-        remote.srcObject = null;
-        $("unmuteBtn").classList.add("hidden");
-        vSay("Delingen er slut. Venter på at den starter igen...", "wait");
+        linked = false;
+        dropVideo("Afsenderen lukkede. Prøver igen...");
         scheduleRetry();
       });
-      conn.on("error", function () { scheduleRetry(); });
+      conn.on("error", function () { linked = false; scheduleRetry(); });
     }
 
     viewer = new Peer(null, { config: ICE });
 
     viewer.on("open", function () {
-      vSay("Venter på at afsenderen starter delingen...", "wait");
+      vSay("Leder efter afsenderen...", "wait");
       attach();
     });
 
     viewer.on("call", function (call) {
       call.answer();                       // seeren sender ikke selv noget
       call.on("stream", function (stream) {
-        connected = true;
+        playing = true;
         if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
         remote.srcObject = stream;
         remote.muted = true;               // ellers blokerer browseren autoplay
@@ -227,17 +243,17 @@
         if (stream.getAudioTracks().length) { $("unmuteBtn").classList.remove("hidden"); }
       });
       call.on("close", function () {
-        connected = false;
-        vSay("Delingen er slut. Venter på at den starter igen...", "wait");
-        scheduleRetry();
+        dropVideo("Delingen er stoppet. Venter på at den starter igen...");
       });
     });
 
     viewer.on("error", function (err) {
       if (err.type === "peer-unavailable") {
-        vSay("Afsenderen deler ikke lige nu. Prøver igen...", "wait");
+        linked = false;
+        if (!playing) { vSay("Afsenderen er her ikke endnu. Prøver igen...", "wait"); }
         scheduleRetry();
       } else if (err.type === "network" || err.type === "disconnected") {
+        linked = false;
         vSay("Mistede forbindelsen til serveren. Prøver igen...", "wait");
         scheduleRetry();
       } else {
@@ -246,7 +262,9 @@
     });
 
     viewer.on("disconnected", function () {
+      linked = false;
       if (!viewer.destroyed) { try { viewer.reconnect(); } catch (e) {} }
+      scheduleRetry();
     });
 
     $("unmuteBtn").onclick = function () {
@@ -269,10 +287,13 @@
   $("hostView").classList.remove("hidden");
 
   var hStatus = $("hostStatus"), hDot = $("hostDot");
-  var stream = null, peer = null;
+  var lStatus = $("linkStatus"), lDot = $("linkDot");
+  var stream = null, peer = null, vTrack = null;
   var viewers = Object.create(null);     // peerId -> { conn, call }
+  var registered = false, regTries = 0, regTimer = null;
 
   function hSay(text, cls) { hStatus.textContent = text; setDot(hDot, cls); }
+  function lSay(text, cls) { lStatus.textContent = text; setDot(lDot, cls); }
 
   // Rum-id'et ligger i denne browsers localStorage - ikke i kildekoden, som
   // er offentlig. Det er langt og tilfældigt, så linket er fast UDEN at være
@@ -291,15 +312,88 @@
     $("linkField").value =
       location.origin + location.pathname + "?v=" + encodeURIComponent(roomId());
   }
-  showLink();
 
-  function updateCount() {
-    if (!stream) { return; }
-    var n = Object.keys(viewers).length;
-    hSay(n === 0
-      ? "Live - venter på at nogen åbner linket."
-      : "Live - " + n + (n === 1 ? " seer" : " seere") + " forbundet.", "live");
+  function viewerCount() { return Object.keys(viewers).length; }
+
+  function updateStatus() {
+    var n = viewerCount();
+    if (!registered) { return; }                 // linkStatus fortæller hvorfor
+    lSay(n === 0
+      ? "Linket er aktivt. Ingen har det åbent lige nu."
+      : "Linket er aktivt. " + n + (n === 1 ? " person har" : " personer har") +
+        " det åbent.", "ok");
+    if (stream) {
+      hSay(n === 0 ? "Live - men ingen ser med endnu." :
+           "Live - sender til " + n + (n === 1 ? " person." : " personer."), "live");
+    }
   }
+
+  // --- Registrering hos signaleringstjenesten --------------------------
+  // Peer'en oprettes ÉN gang og holdes i live, også mens du ikke deler.
+  // Tidligere blev den smidt væk ved stop og genskabt ved start, og i det
+  // vindue holdt tjenesten stadig id'et - så registreringen fejlede lydløst
+  // og modtageren kunne ikke finde afsenderen.
+  function register() {
+    if (regTimer) { clearTimeout(regTimer); regTimer = null; }
+    registered = false;
+    lSay(regTries === 0 ? "Aktiverer linket..."
+                        : "Linket er optaget - prøver igen (" + regTries + "/" + REG_MAX_TRIES + ")...",
+         "wait");
+
+    peer = new Peer(roomId(), { config: ICE });
+
+    peer.on("open", function () {
+      registered = true;
+      regTries = 0;
+      updateStatus();
+    });
+
+    peer.on("connection", function (c) {
+      c.on("open", function () {
+        viewers[c.peer] = { conn: c, call: null };
+        if (stream) { callViewer(c.peer); }
+        updateStatus();
+      });
+      c.on("close", function () { delete viewers[c.peer]; updateStatus(); });
+      c.on("error", function () { delete viewers[c.peer]; updateStatus(); });
+    });
+
+    peer.on("error", function (err) {
+      if (err.type === "unavailable-id") {
+        registered = false;
+        regTries++;
+        if (regTries <= REG_MAX_TRIES) {
+          try { peer.destroy(); } catch (e) {}
+          regTimer = setTimeout(register, REG_RETRY_MS);
+          lSay("Linket er optaget - prøver igen (" + regTries + "/" + REG_MAX_TRIES + ")...", "wait");
+        } else {
+          lSay("Linket er stadig optaget. Har du siden åben i en anden fane? " +
+               "Luk den og genindlæs - eller tryk \"Lav nyt link\".", "err");
+        }
+      } else if (err.type === "network" || err.type === "disconnected") {
+        registered = false;
+        lSay("Mistede forbindelsen til signaleringstjenesten. Prøver igen...", "wait");
+      } else if (err.type === "browser-incompatible") {
+        lSay("Browseren understøtter ikke det her. Brug Chrome, Edge eller Firefox.", "err");
+      } else {
+        lSay("Fejl: " + err.type, "err");
+      }
+    });
+
+    peer.on("disconnected", function () {
+      registered = false;
+      lSay("Forbinder igen...", "wait");
+      if (peer && !peer.destroyed) { try { peer.reconnect(); } catch (e) {} }
+    });
+  }
+
+  function callViewer(id) {
+    if (!stream || !peer || !viewers[id]) { return; }
+    try { viewers[id].call = peer.call(id, stream); } catch (e) {}
+  }
+
+  showLink();
+  register();
 
   if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
     hSay("Din browser understøtter ikke skærmdeling. Brug Chrome, Edge eller Firefox.", "err");
@@ -347,72 +441,54 @@
     $("rotateBtn").disabled = true;
     this.classList.add("hidden");
 
-    var vTrack = stream.getVideoTracks()[0];
+    vTrack = stream.getVideoTracks()[0];
     vTrack.addEventListener("ended", stopSharing);
-
-    // Fortæl hvad der faktisk deles, så man kan se om man ramte rette skærm
-    function describeSurface() {
-      var s = {};
-      try { s = vTrack.getSettings ? vTrack.getSettings() : {}; } catch (e) {}
-      var kind = { monitor: "en hel skærm", window: "et vindue", browser: "en browserfane" };
-      var what = kind[s.displaySurface] || "din skærm";
-      var size = (s.width && s.height) ? " - " + s.width + "x" + s.height : "";
-      $("surfaceInfo").textContent =
-        "Deler " + what + size + ". Vil du skifte til en anden skærm, " +
-        "så brug browserens egen „Del i stedet“-knap, eller stop og start igen.";
-    }
     describeSurface();
-    if (typeof vTrack.addEventListener === "function") {
-      vTrack.addEventListener("configurationchange", describeSurface);
+    vTrack.addEventListener("configurationchange", describeSurface);
+
+    // Ring til alle der allerede står og venter
+    Object.keys(viewers).forEach(callViewer);
+
+    if (registered) {
+      updateStatus();
+    } else {
+      hSay("Deler - men linket er ikke aktivt endnu. Se beskeden ved linket ovenfor.", "err");
     }
-
-    peer = new Peer(roomId(), { config: ICE });
-
-    peer.on("open", function () { updateCount(); });
-
-    peer.on("connection", function (conn) {
-      conn.on("open", function () {
-        if (!stream) { try { conn.close(); } catch (e) {} return; }
-        var call = peer.call(conn.peer, stream);
-        viewers[conn.peer] = { conn: conn, call: call };
-        updateCount();
-      });
-      conn.on("close", function () { delete viewers[conn.peer]; updateCount(); });
-      conn.on("error", function () { delete viewers[conn.peer]; updateCount(); });
-    });
-
-    peer.on("error", function (err) {
-      if (err.type === "unavailable-id") {
-        hSay("Linket er allerede i brug - deler du i en anden fane? Luk den, " +
-             "eller tryk \"Lav nyt link\".", "err");
-      } else {
-        hSay("Fejl: " + err.type, "err");
-      }
-    });
-
-    peer.on("disconnected", function () {
-      if (peer && !peer.destroyed) { try { peer.reconnect(); } catch (e) {} }
-    });
   };
 
+  // Fortæl hvad der faktisk deles, så man kan se om man ramte rette skærm
+  function describeSurface() {
+    if (!vTrack) { return; }
+    var s = {};
+    try { s = vTrack.getSettings ? vTrack.getSettings() : {}; } catch (e) {}
+    var kind = { monitor: "en hel skærm", window: "et vindue", browser: "en browserfane" };
+    var what = kind[s.displaySurface] || "din skærm";
+    var size = (s.width && s.height) ? " - " + s.width + "x" + s.height : "";
+    $("surfaceInfo").textContent =
+      "Deler " + what + size + ". Vil du skifte til en anden skærm, " +
+      "så brug browserens egen „Del i stedet“-knap, eller stop og start igen.";
+  }
+
+  // Stopper billedet, men BEHOLDER peer'en og dataforbindelserne, så linket
+  // bliver ved med at virke og seerne bare venter på næste gang.
   function stopSharing() {
     if (stream) {
       stream.getTracks().forEach(function (t) { t.stop(); });
       stream = null;
     }
+    vTrack = null;
     Object.keys(viewers).forEach(function (k) {
       try { if (viewers[k].call) { viewers[k].call.close(); } } catch (e) {}
-      try { if (viewers[k].conn) { viewers[k].conn.close(); } } catch (e) {}
-      delete viewers[k];
+      viewers[k].call = null;
     });
-    if (peer) { peer.destroy(); peer = null; }
 
     $("previewCard").classList.add("hidden");
     $("stopBtn").classList.add("hidden");
     $("startBtn").classList.remove("hidden");
     $("startBtn").disabled = false;
     $("rotateBtn").disabled = false;
-    hSay("Ikke i gang. Linket virker igen, så snart du starter.", "");
+    hSay("Ikke i gang.", "");
+    updateStatus();
   }
 
   $("stopBtn").onclick = stopSharing;
@@ -421,9 +497,15 @@
     if (stream) { return; }
     if (!confirm("Lav et nyt link? Det gamle holder op med at virke, og du " +
                  "skal sende det nye til dem der skal se med.")) { return; }
+    Object.keys(viewers).forEach(function (k) {
+      try { viewers[k].conn.close(); } catch (e) {}
+      delete viewers[k];
+    });
+    if (peer) { try { peer.destroy(); } catch (e) {} peer = null; }
     try { localStorage.setItem(STORE_KEY, randomId(16)); } catch (e) {}
+    regTries = 0;
     showLink();
-    hSay("Nyt link lavet. Send det til dem der skal se med.", "");
+    register();
   };
 
   $("copyBtn").onclick = async function () {
@@ -440,6 +522,7 @@
 
   window.addEventListener("beforeunload", function () {
     if (stream) { stopSharing(); }
+    if (peer) { try { peer.destroy(); } catch (e) {} }
   });
 })();
 </script>
