@@ -27,14 +27,28 @@ Cloudflared printer en midlertidig https-adresse du kan dele.
 
 ## Sådan bruges den
 
+Linket er **fast**. Du sender det én gang, og det virker hver gang du deler.
+
 | Dig | Modtageren |
 |---|---|
-| Åbn siden, tryk **Start deling** | Åbner linket |
-| Vælg hele skærmen, et vindue eller en fane | Ser billedet live |
-| Kopiér linket og send det | Kan gå i fuld skærm |
-| Tryk **Stop deling** når du er færdig | Billedet forsvinder |
+| Åbn siden — dit faste link står øverst | Åbner linket, kan gemme det |
+| Kopiér det og send det (kun første gang) | Lader fanen stå åben |
+| Tryk **Start deling**, vælg skærm | Billedet dukker op af sig selv |
+| Tryk **Stop deling** | Går tilbage til at vente |
+| Start igen senere | Fanger billedet igen uden genindlæsning |
 
 Flere kan åbne det samme link samtidig.
+
+### Om det faste link
+
+Rum-id'et er 16 tilfældige tegn og ligger i din browsers `localStorage` —
+ikke i kildekoden, som jo er offentlig. Linket er altså fast **uden** at
+kunne gættes.
+
+- Rydder du browserdata, laves et nyt id, og du skal sende linket igen.
+- Deler du fra en anden maskine eller browser, får du et andet link.
+- **Lav nyt link** skifter id'et med det samme, hvis det er havnet et forkert
+  sted. Det gamle holder op med at virke.
 
 ## Det du skal vide
 
